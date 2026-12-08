@@ -57,3 +57,17 @@ def validate_profile(name: str, weight: float, height: float, age: int) -> tuple
     if age <= 0 or age > 120:
         return False, "Age must be between 0 and 120 years."
     return True, ""
+
+
+@dataclass
+class WeightLog:
+    """Represents a single daily weight entry linked to a profile."""
+
+    id: Optional[int] = None
+    profile_id: int = 0
+    date: str = ""  # YYYY-MM-DD
+    weight: float = 0.0  # kg
+
+    def __post_init__(self) -> None:
+        if not self.date:
+            self.date = datetime.now().date().isoformat()

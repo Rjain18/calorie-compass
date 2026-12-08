@@ -1,10 +1,25 @@
-"""CustomTkinter GUI for creating and viewing user profiles."""
+"""CustomTkinter GUI for profiles and daily weight logging with graphing."""
+
+from __future__ import annotations
 
 import customtkinter as ctk
 from tkinter import messagebox
+from datetime import date, datetime
+
+import matplotlib
+matplotlib.use("TkAgg")
+import matplotlib.dates as mdates
+from matplotlib.figure import Figure
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 
 from .database import init_db, save_profile, get_all_profiles, delete_profile
-from .models import UserProfile, validate_profile
+from .weight_logger import (
+    log_daily_weight,
+    get_profile_weight_history,
+    remove_weight_log,
+    get_most_recent_weight,
+)
+from .models import UserProfile, WeightLog, validate_profile
 
 
 # Column configuration for the profiles list: (key, label, width)
@@ -31,13 +46,20 @@ BMI_CATEGORY_COLORS = {
 class ProfileApp:
     def __init__(self, root: ctk.CTk) -> None:
         self.root = root
-        self.root.title("Calorie Compass — Profile Creator")
-        self.root.geometry("720x720")
+        self.root.title("Calorie Compass")
+        self.root.geometry("900x760")
         self.root.resizable(False, False)
+
+        # Matplotlib graph state (kept referenced so it isn't garbage-collected).
+        self.weight_fig = None
+        self.weight_canvas = None
 
         self._build_ui()
         init_db()
         self.refresh_profiles()
+        self._refresh_profile_selector()
+        self._refresh_weight_logs()
+        self._refresh_weight_graph()
 
     # ------------------------------------------------------------------ #
     # UI construction
@@ -55,14 +77,29 @@ class ProfileApp:
         title.pack(anchor="w", pady=(0, 4))
         subtitle = ctk.CTkLabel(
             container,
-            text="Create and manage your health profiles locally.",
+            text="Profiles, BMI, and daily weight logging — all stored locally.",
             font=ctk.CTkFont(size=13),
             text_color=("gray60", "gray50"),
         )
         subtitle.pack(anchor="w", pady=(0, 20))
 
+        # Tab view: Profiles | Weight Log
+        self.tabview = ctk.CTkTabview(container, corner_radius=12)
+        self.tabview.pack(fill=ctk.BOTH, expand=True)
+        self.tab_profiles = self.tabview.add("Profiles")
+        self.tab_weight = self.tabview.add("Weight Log")
+
+        self._build_profiles_tab()
+        self._build_weight_tab()
+
+    # ------------------------------------------------------------------ #
+    # Profiles tab
+    # ------------------------------------------------------------------ #
+    def _build_profiles_tab(self) -> None:
+        tab = self.tab_profiles
+
         # --- Input form ------------------------------------------------ #
-        form = ctk.CTkFrame(container, corner_radius=14)
+        form = ctk.CTkFrame(tab, corner_radius=14)
         form.pack(fill=ctk.X, pady=(0, 16))
 
         form_title = ctk.CTkLabel(
@@ -102,12 +139,12 @@ class ProfileApp:
         # --- Status label --------------------------------------------- #
         self.status_var = ctk.StringVar(value="")
         self.status_label = ctk.CTkLabel(
-            container, textvariable=self.status_var, font=ctk.CTkFont(size=13)
+            tab, textvariable=self.status_var, font=ctk.CTkFont(size=13)
         )
         self.status_label.pack(pady=(0, 14))
 
         # --- Existing profiles list ----------------------------------- #
-        list_frame = ctk.CTkFrame(container, corner_radius=14)
+        list_frame = ctk.CTkFrame(tab, corner_radius=14)
         list_frame.pack(fill=ctk.BOTH, expand=True)
 
         list_title = ctk.CTkLabel(
@@ -119,7 +156,7 @@ class ProfileApp:
         self.scrollable.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
 
         # --- Action buttons ------------------------------------------- #
-        btn_frame = ctk.CTkFrame(container, fg_color="transparent")
+        btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
         btn_frame.pack(fill=ctk.X, pady=(6, 0))
         ctk.CTkButton(
             btn_frame, text="Refresh", command=self.refresh_profiles,
@@ -131,7 +168,94 @@ class ProfileApp:
         ).pack(side=ctk.LEFT, padx=(10, 0))
 
     # ------------------------------------------------------------------ #
-    # Actions
+    # Weight Log tab
+    # ------------------------------------------------------------------ #
+    def _build_weight_tab(self) -> None:
+        tab = self.tab_weight
+
+        # --- Profile selector ----------------------------------------- #
+        sel_frame = ctk.CTkFrame(tab, corner_radius=12)
+        sel_frame.pack(fill=ctk.X, pady=(0, 14))
+
+        ctk.CTkLabel(
+            sel_frame, text="Profile:", font=ctk.CTkFont(size=13, weight="bold")
+        ).pack(side=ctk.LEFT, padx=16, pady=12)
+
+        self.profile_selector = ctk.CTkOptionMenu(
+            sel_frame, values=["No profiles"], width=220,
+            command=self._on_profile_selected,
+        )
+        self.profile_selector.pack(side=ctk.LEFT, padx=(8, 16), pady=12)
+        self.profile_name_to_id: dict[str, int] = {}
+
+        ctk.CTkButton(
+            sel_frame, text="Refresh profiles", command=self._refresh_profile_selector,
+            fg_color="transparent", border_width=1, height=30, corner_radius=8,
+        ).pack(side=ctk.LEFT, padx=(0, 16), pady=12)
+
+        # --- Log weight form ------------------------------------------ #
+        form = ctk.CTkFrame(tab, corner_radius=12)
+        form.pack(fill=ctk.X, pady=(0, 14))
+
+        ctk.CTkLabel(
+            form, text="Log Weight", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", padx=18, pady=(14, 10))
+
+        row = ctk.CTkFrame(form, fg_color="transparent")
+        row.pack(fill=ctk.X, padx=18, pady=(0, 14))
+
+        self.weight_date_var = ctk.StringVar(value=date.today().isoformat())
+        self.weight_value_var = ctk.StringVar()
+
+        ctk.CTkLabel(row, text="Date (YYYY-MM-DD):", width=150, anchor="w").pack(side=ctk.LEFT)
+        self.date_entry = ctk.CTkEntry(row, textvariable=self.weight_date_var, width=150)
+        self.date_entry.pack(side=ctk.LEFT, padx=(8, 16))
+
+        ctk.CTkLabel(row, text="Weight (kg):", width=90, anchor="w").pack(side=ctk.LEFT)
+        self.weight_entry = ctk.CTkEntry(row, textvariable=self.weight_value_var, width=120)
+        self.weight_entry.pack(side=ctk.LEFT, padx=(8, 16))
+
+        ctk.CTkButton(
+            row, text="Today", command=self._set_today, height=30, corner_radius=8,
+        ).pack(side=ctk.LEFT, padx=(8, 16))
+
+        self.log_weight_btn = ctk.CTkButton(
+            row, text="Log Weight", command=self.log_weight, height=32, corner_radius=8,
+        )
+        self.log_weight_btn.pack(side=ctk.LEFT, padx=(0, 8))
+
+        # --- Status label --------------------------------------------- #
+        self.weight_status_var = ctk.StringVar(value="")
+        self.weight_status_label = ctk.CTkLabel(
+            tab, textvariable=self.weight_status_var, font=ctk.CTkFont(size=13)
+        )
+        self.weight_status_label.pack(pady=(0, 10))
+
+        # --- Weight log list ------------------------------------------ #
+        list_frame = ctk.CTkFrame(tab, corner_radius=12)
+        list_frame.pack(fill=ctk.X, pady=(0, 14))
+
+        ctk.CTkLabel(
+            list_frame, text="Weight History", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", padx=18, pady=(14, 8))
+
+        self.weight_scrollable = ctk.CTkScrollableFrame(list_frame, corner_radius=10, height=160)
+        self.weight_scrollable.pack(fill=ctk.X, padx=18, pady=(0, 14))
+
+        # --- Graph ---------------------------------------------------- #
+        graph_frame = ctk.CTkFrame(tab, corner_radius=12)
+        graph_frame.pack(fill=ctk.BOTH, expand=True)
+
+        ctk.CTkLabel(
+            graph_frame, text="Weight Over Time", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", padx=18, pady=(14, 8))
+
+        self.graph_frame = ctk.CTkFrame(graph_frame, corner_radius=10, fg_color="transparent")
+        self.graph_frame.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
+        self._draw_empty_graph()
+
+    # ------------------------------------------------------------------ #
+    # Profiles actions
     # ------------------------------------------------------------------ #
     def create_profile(self) -> None:
         """Read form inputs, validate, save to SQLite, and refresh list."""
@@ -167,14 +291,13 @@ class ProfileApp:
         self.status_var.set(f"Profile created for {name} (BMI: {profile.bmi})")
         self.status_label.configure(text_color=("#2E8B57", "#4CAF50"))
         self.refresh_profiles()
+        self._refresh_profile_selector()
 
     def refresh_profiles(self) -> None:
         """Reload the profiles list from the database."""
-        # Clear existing rows
         for widget in self.scrollable.winfo_children():
             widget.destroy()
 
-        # Header row
         header = ctk.CTkFrame(self.scrollable, fg_color="transparent")
         header.pack(fill=ctk.X, pady=(0, 6))
         for col_key, col_label, width in COLUMNS:
@@ -187,7 +310,6 @@ class ProfileApp:
                      font=ctk.CTkFont(size=12, weight="bold"),
                      text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=(10, 0))
 
-        # Data rows
         profiles = get_all_profiles()
         for profile in profiles:
             self._add_profile_row(profile)
@@ -235,10 +357,10 @@ class ProfileApp:
         ctk.CTkButton(
             row, text="Delete", width=70, height=28,
             fg_color="#EF4444", hover_color="#DC2626",
-            command=lambda pid=profile.id, pname=profile.name: self.delete_profile_row(pid, pname),
+            command=lambda pid=profile.id, pname=profile.name: self.delete_selected(pid, pname),
         ).pack(side=ctk.LEFT, padx=(12, 0))
 
-    def delete_profile_row(self, profile_id: int, name: str) -> None:
+    def delete_selected(self, profile_id: int, name: str) -> None:
         """Delete a single profile after confirmation."""
         confirm = messagebox.askyesno(
             "Confirm delete", f"Are you sure you want to delete the profile for '{name}'?"
@@ -250,6 +372,9 @@ class ProfileApp:
             self.status_var.set(f"Deleted profile for {name}")
             self.status_label.configure(text_color=("#EF4444", "#F87171"))
             self.refresh_profiles()
+            self._refresh_profile_selector()
+            self._refresh_weight_logs()
+            self._refresh_weight_graph()
         else:
             messagebox.showerror("Error", "Profile could not be deleted.")
 
@@ -263,3 +388,183 @@ class ProfileApp:
         self.weight_var.set("")
         self.height_var.set("")
         self.age_var.set("")
+
+    # ------------------------------------------------------------------ #
+    # Weight log actions
+    # ------------------------------------------------------------------ #
+    def _refresh_profile_selector(self) -> None:
+        """Repopulate the profile dropdown on the weight tab."""
+        profiles = get_all_profiles()
+        self.profile_name_to_id = {p.name: p.id for p in profiles}
+        values = list(self.profile_name_to_id.keys()) or ["No profiles"]
+        self.profile_selector.configure(values=values)
+        self.profile_selector.set(values[0])
+        has_profiles = bool(profiles)
+        self.log_weight_btn.configure(state="normal" if has_profiles else "disabled")
+
+    def _on_profile_selected(self, _choice: str) -> None:
+        """Callback when the user picks a profile in the weight tab."""
+        self._refresh_weight_logs()
+        self._refresh_weight_graph()
+
+    def _get_selected_profile_id(self) -> int | None:
+        name = self.profile_selector.get()
+        if name == "No profiles" or name not in self.profile_name_to_id:
+            return None
+        return self.profile_name_to_id[name]
+
+    def _set_today(self) -> None:
+        self.weight_date_var.set(date.today().isoformat())
+
+    def log_weight(self) -> None:
+        """Validate and save a daily weight entry."""
+        profile_id = self._get_selected_profile_id()
+        if profile_id is None:
+            messagebox.showwarning("No profile", "Please create a profile first, then select it.")
+            return
+
+        date_str = self.weight_date_var.get().strip()
+        try:
+            weight = float(self.weight_value_var.get())
+        except ValueError:
+            messagebox.showerror("Invalid input", "Please enter a valid weight.")
+            return
+
+        try:
+            log_daily_weight(profile_id, weight, date_str)
+        except ValueError as exc:
+            messagebox.showerror("Invalid input", str(exc))
+            return
+
+        self.weight_value_var.set("")
+        self.weight_status_var.set(f"Logged {weight} kg on {date_str}")
+        self.weight_status_label.configure(text_color=("#2E8B57", "#4CAF50"))
+        self._refresh_weight_logs()
+        self._refresh_weight_graph()
+
+    def _refresh_weight_logs(self) -> None:
+        """Reload the weight history list for the selected profile."""
+        for widget in self.weight_scrollable.winfo_children():
+            widget.destroy()
+
+        profile_id = self._get_selected_profile_id()
+        if profile_id is None:
+            empty = ctk.CTkLabel(
+                self.weight_scrollable,
+                text="Select a profile to view its weight history.",
+                text_color=("gray60", "gray50"),
+            )
+            empty.pack(pady=24)
+            return
+
+        logs = get_profile_weight_history(profile_id)
+        if not logs:
+            empty = ctk.CTkLabel(
+                self.weight_scrollable,
+                text="No weight entries yet for this profile.",
+                text_color=("gray60", "gray50"),
+            )
+            empty.pack(pady=24)
+            return
+
+        # Header
+        header = ctk.CTkFrame(self.weight_scrollable, fg_color="transparent")
+        header.pack(fill=ctk.X, pady=(0, 6))
+        ctk.CTkLabel(header, text="Date", width=130, anchor="w",
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT)
+        ctk.CTkLabel(header, text="Weight (kg)", width=110, anchor="w",
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=(20, 0))
+        ctk.CTkLabel(header, text="Action", width=70, anchor="w",
+                     font=ctk.CTkFont(size=12, weight="bold"),
+                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=(20, 0))
+
+        # Rows (newest first)
+        for log in reversed(logs):
+            row = ctk.CTkFrame(self.weight_scrollable, corner_radius=8)
+            row.pack(fill=ctk.X, pady=2)
+            ctk.CTkLabel(row, text=log.date, width=130, anchor="w",
+                         font=ctk.CTkFont(size=12)).pack(side=ctk.LEFT)
+            ctk.CTkLabel(row, text=f"{log.weight:.1f} kg", width=110, anchor="w",
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=("#3B82F6", "#60A5FA")).pack(side=ctk.LEFT, padx=(20, 0))
+            ctk.CTkButton(
+                row, text="Delete", width=70, height=26,
+                fg_color="#EF4444", hover_color="#DC2626",
+                command=lambda lid=log.id: self.delete_weight_log(lid),
+            ).pack(side=ctk.LEFT, padx=(20, 0))
+
+    def delete_weight_log(self, log_id: int) -> None:
+        """Delete a single weight log entry."""
+        if remove_weight_log(log_id):
+            self.weight_status_var.set("Weight entry deleted.")
+            self.weight_status_label.configure(text_color=("#EF4444", "#F87171"))
+            self._refresh_weight_logs()
+            self._refresh_weight_graph()
+        else:
+            messagebox.showerror("Error", "Weight entry could not be deleted.")
+
+    # ------------------------------------------------------------------ #
+    # Graphing
+    # ------------------------------------------------------------------ #
+    def _draw_empty_graph(self) -> None:
+        for widget in self.graph_frame.winfo_children():
+            widget.destroy()
+        ctk.CTkLabel(
+            self.graph_frame,
+            text="Select a profile to view its weight graph.",
+            text_color=("gray60", "gray50"),
+        ).pack(expand=True)
+
+    def _refresh_weight_graph(self) -> None:
+        """Draw the weight-over-time line chart for the selected profile."""
+        for widget in self.graph_frame.winfo_children():
+            widget.destroy()
+
+        profile_id = self._get_selected_profile_id()
+        if profile_id is None:
+            self._draw_empty_graph()
+            return
+
+        logs = get_profile_weight_history(profile_id)
+        if not logs:
+            ctk.CTkLabel(
+                self.graph_frame,
+                text="No weight data yet for this profile.",
+                text_color=("gray60", "gray50"),
+            ).pack(expand=True)
+            return
+
+        dates = [datetime.strptime(log.date, "%Y-%m-%d").date() for log in logs]
+        weights = [log.weight for log in logs]
+
+        fig = Figure(figsize=(7, 3.2), dpi=100, tight_layout=True)
+        ax = fig.add_subplot(111)
+        ax.plot(dates, weights, marker="o", color="#3B82F6", linewidth=2, markersize=5)
+        ax.set_ylabel("Weight (kg)", fontsize=11)
+        ax.grid(True, alpha=0.3)
+        ax.tick_params(axis="both", labelsize=9)
+
+        # Format x-axis as dates.
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+        fig.autofmt_xdate()
+
+        # Annotate the latest weight.
+        latest = get_most_recent_weight(profile_id)
+        if latest is not None:
+            ax.annotate(
+                f"{latest.weight:.1f} kg",
+                xy=(dates[-1], weights[-1]),
+                xytext=(5, 5),
+                textcoords="offset points",
+                fontsize=9,
+                color="#3B82F6",
+                fontweight="bold",
+            )
+
+        self.weight_fig = fig
+        canvas = FigureCanvasTkAgg(fig, master=self.graph_frame)
+        canvas.draw()
+        canvas.get_tk_widget().pack(fill=ctk.BOTH, expand=True)
+        self.weight_canvas = canvas
