@@ -1,0 +1,4 @@
+# Python dependencies for calorie-compass
+# Add your project dependencies here, e.g.:
+# requests>=2.31.0
+# flask>=3.0.0

@@ -62,6 +62,11 @@ local_settings.py
 db.sqlite3
 db.sqlite3-journal
 
+# Calorie Compass local data
+data/
+profiles.db
+*.db
+
 # Flask stuff:
 instance/
 .webassets-cache
