@@ -113,19 +113,23 @@ class ProfileApp:
         self.age_var = ctk.StringVar()
 
         fields = [
-            ("Name (full name):", self.name_var),
-            ("Weight (kg):", self.weight_var),
-            ("Height (cm):", self.height_var),
-            ("Age (years):", self.age_var),
+            ("Name:", self.name_var, None),
+            ("Weight (kg):", self.weight_var, "decimal"),
+            ("Height (cm):", self.height_var, "decimal"),
+            ("Age (years):", self.age_var, "int"),
         ]
 
         self.entries = []
-        for label_text, var in fields:
+        for label_text, var, numeric in fields:
             row = ctk.CTkFrame(form, fg_color="transparent")
             row.pack(fill=ctk.X, padx=20, pady=5)
             ctk.CTkLabel(row, text=label_text, width=150, anchor="w").pack(side=ctk.LEFT)
             entry = ctk.CTkEntry(row, textvariable=var, width=230)
             entry.pack(side=ctk.LEFT, padx=(8, 0))
+            if numeric is not None:
+                var.trace_add(
+                    "write", lambda *args, v=var, nt=numeric: self._filter_numeric(v, nt)
+                )
             self.entries.append(entry)
 
         ctk.CTkButton(
@@ -191,6 +195,7 @@ class ProfileApp:
         ctk.CTkButton(
             sel_frame, text="Refresh profiles", command=self._refresh_profile_selector,
             fg_color="transparent", border_width=1, height=30, corner_radius=8,
+            text_color=("gray10", "white"),
         ).pack(side=ctk.LEFT, padx=(0, 16), pady=12)
 
         # --- Log weight form ------------------------------------------ #
@@ -204,23 +209,25 @@ class ProfileApp:
         row = ctk.CTkFrame(form, fg_color="transparent")
         row.pack(fill=ctk.X, padx=18, pady=(0, 14))
 
-        self.weight_date_var = ctk.StringVar(value=date.today().isoformat())
+        self.weight_date_var = ctk.StringVar(value=date.today().strftime("%d-%m-%Y"))
         self.weight_value_var = ctk.StringVar()
 
-        ctk.CTkLabel(row, text="Date (YYYY-MM-DD):", width=150, anchor="w").pack(side=ctk.LEFT)
-        self.date_entry = ctk.CTkEntry(row, textvariable=self.weight_date_var, width=150)
-        self.date_entry.pack(side=ctk.LEFT, padx=(8, 16))
+        ctk.CTkLabel(row, text="Date (DD-MM-YYYY):", width=150, anchor="w").pack(side=ctk.LEFT)
+        self.date_entry = ctk.CTkEntry(row, textvariable=self.weight_date_var, width=130)
+        self.date_entry.pack(side=ctk.LEFT, padx=(8, 8))
+
+        ctk.CTkButton(
+            row, text="📅", command=self._open_calendar, height=30,
+            width=44, corner_radius=8,
+        ).pack(side=ctk.LEFT, padx=(0, 16))
 
         ctk.CTkLabel(row, text="Weight (kg):", width=90, anchor="w").pack(side=ctk.LEFT)
         self.weight_entry = ctk.CTkEntry(row, textvariable=self.weight_value_var, width=120)
         self.weight_entry.pack(side=ctk.LEFT, padx=(8, 16))
 
-        ctk.CTkButton(
-            row, text="Today", command=self._set_today, height=30, corner_radius=8,
-        ).pack(side=ctk.LEFT, padx=(8, 16))
-
         self.log_weight_btn = ctk.CTkButton(
-            row, text="Log Weight", command=self.log_weight, height=32, corner_radius=8,
+            row, text="Log Weight", command=self.log_weight,
+            height=32, width=120, corner_radius=8,
         )
         self.log_weight_btn.pack(side=ctk.LEFT, padx=(0, 8))
 
@@ -389,16 +396,44 @@ class ProfileApp:
         self.height_var.set("")
         self.age_var.set("")
 
+    def _filter_numeric(self, var: ctk.StringVar, numeric_type: str) -> None:
+        """Strip non-numeric characters from a StringVar.
+
+        "decimal" fields (weight, height) allow digits and one decimal point.
+        "int" fields (age) allow digits only.
+        """
+        value = var.get()
+        if numeric_type == "decimal":
+            filtered = ""
+            dot_seen = False
+            for ch in value:
+                if ch.isdigit():
+                    filtered += ch
+                elif ch == "." and not dot_seen:
+                    filtered += ch
+                    dot_seen = True
+        else:  # "int"
+            filtered = "".join(ch for ch in value if ch.isdigit())
+        if filtered != value:
+            var.set(filtered)
+
     # ------------------------------------------------------------------ #
     # Weight log actions
     # ------------------------------------------------------------------ #
     def _refresh_profile_selector(self) -> None:
-        """Repopulate the profile dropdown on the weight tab."""
+        """Repopulate the profile dropdown on the weight tab.
+
+        Preserves the currently selected profile if it still exists.
+        """
+        current = self.profile_selector.get()
         profiles = get_all_profiles()
         self.profile_name_to_id = {p.name: p.id for p in profiles}
         values = list(self.profile_name_to_id.keys()) or ["No profiles"]
         self.profile_selector.configure(values=values)
-        self.profile_selector.set(values[0])
+        if current in self.profile_name_to_id:
+            self.profile_selector.set(current)
+        else:
+            self.profile_selector.set(values[0])
         has_profiles = bool(profiles)
         self.log_weight_btn.configure(state="normal" if has_profiles else "disabled")
 
@@ -413,8 +448,117 @@ class ProfileApp:
             return None
         return self.profile_name_to_id[name]
 
-    def _set_today(self) -> None:
-        self.weight_date_var.set(date.today().isoformat())
+    def _open_calendar(self) -> None:
+        """Open a popup calendar to pick a date (DD-MM-YYYY)."""
+        cal = ctk.CTkToplevel(self.root)
+        cal.title("Select Date")
+        cal.geometry("300x340")
+        cal.resizable(False, False)
+        cal.grab_set()  # modal
+
+        # Parse the currently displayed date to pre-select.
+        try:
+            current_date = datetime.strptime(self.weight_date_var.get().strip(), "%d-%m-%Y").date()
+        except ValueError:
+            current_date = date.today()
+
+        cal_year = [current_date.year]
+        cal_month = [current_date.month]
+
+        header = ctk.CTkFrame(cal, fg_color="transparent")
+        header.pack(fill=ctk.X, pady=(12, 6))
+
+        def prev_month() -> None:
+            cal_month[0] -= 1
+            if cal_month[0] < 1:
+                cal_month[0] = 12
+                cal_year[0] -= 1
+            _render()
+
+        def next_month() -> None:
+            cal_month[0] += 1
+            if cal_month[0] > 12:
+                cal_month[0] = 1
+                cal_year[0] += 1
+            _render()
+
+        ctk.CTkButton(header, text="<", width=32, command=prev_month).pack(side=ctk.LEFT, padx=(16, 4))
+        month_label = ctk.CTkLabel(header, text="", font=ctk.CTkFont(size=15, weight="bold"))
+        month_label.pack(side=ctk.LEFT, expand=True)
+        ctk.CTkButton(header, text=">", width=32, command=next_month).pack(side=ctk.RIGHT, padx=(4, 16))
+
+        weekday_names = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"]
+        weekday_frame = ctk.CTkFrame(cal, fg_color="transparent")
+        weekday_frame.pack(pady=(0, 4))
+        for wd in weekday_names:
+            ctk.CTkLabel(weekday_frame, text=wd, width=32,
+                         font=ctk.CTkFont(size=12, weight="bold"),
+                         text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=2)
+
+        days_frame = ctk.CTkFrame(cal, fg_color="transparent")
+        days_frame.pack(pady=(0, 10))
+
+        selected_day = {"value": None}  # stores a date object
+
+        def _render() -> None:
+            for widget in days_frame.winfo_children():
+                widget.destroy()
+            month_name = date(cal_year[0], cal_month[0], 1).strftime("%B %Y")
+            month_label.configure(text=month_name)
+
+            first = date(cal_year[0], cal_month[0], 1)
+            # Monday = 0 ... Sunday = 6
+            start_offset = first.weekday()
+            import calendar as _cal
+            month_days = _cal.monthrange(cal_year[0], cal_month[0])[1]
+
+            for i in range(start_offset + month_days):
+                row = i // 7
+                col = i % 7
+                if i < start_offset:
+                    ctk.CTkLabel(days_frame, text="", width=32).grid(row=row, column=col, padx=2, pady=2)
+                else:
+                    day = i - start_offset + 1
+                    is_today = day == date.today().day and cal_month[0] == date.today().month and cal_year[0] == date.today().year
+                    sel = selected_day["value"]
+                    is_selected = sel is not None and sel.year == cal_year[0] and sel.month == cal_month[0] and sel.day == day
+
+                    def make_cmd(d=day):
+                        return lambda: _pick_day(d)
+
+                    ctk.CTkButton(
+                        days_frame, text=str(day), width=32, height=32, corner_radius=16,
+                        command=make_cmd(),
+                        fg_color="#3B82F6" if is_selected else ("#BFDBFE" if is_today else ("#E5E7EB", "#374151")),
+                        text_color="#1E40AF" if (is_today and not is_selected) else ("white" if is_selected else ("gray10", "white")),
+                    ).grid(row=row, column=col, padx=2, pady=2)
+
+        def _pick_day(day: int) -> None:
+            selected_day["value"] = date(cal_year[0], cal_month[0], day)
+            _render()
+
+        def _confirm() -> None:
+            chosen = selected_day["value"] if selected_day["value"] is not None else current_date
+            self.weight_date_var.set(chosen.strftime("%d-%m-%Y"))
+            cal.destroy()
+
+        btn_frame = ctk.CTkFrame(cal, fg_color="transparent")
+        btn_frame.pack(pady=(0, 14))
+
+        def _pick_today() -> None:
+            cal_year[0] = date.today().year
+            cal_month[0] = date.today().month
+            selected_day["value"] = date.today()
+            _render()
+
+        ctk.CTkButton(btn_frame, text="Cancel", width=80, command=cal.destroy,
+                      fg_color=("gray75", "gray25"), hover_color=("gray65", "gray35"),
+                      text_color=("gray10", "white")).pack(side=ctk.LEFT, padx=(0, 10))
+        ctk.CTkButton(btn_frame, text="Today", width=80, command=_pick_today).pack(side=ctk.LEFT, padx=(0, 10))
+        ctk.CTkButton(btn_frame, text="OK", width=80, command=_confirm).pack(side=ctk.LEFT)
+
+        _render()
+        cal.wait_window()
 
     def log_weight(self) -> None:
         """Validate and save a daily weight entry."""
@@ -430,8 +574,15 @@ class ProfileApp:
             messagebox.showerror("Invalid input", "Please enter a valid weight.")
             return
 
+        # Convert DD-MM-YYYY (display) -> YYYY-MM-DD (storage).
         try:
-            log_daily_weight(profile_id, weight, date_str)
+            storage_date = datetime.strptime(date_str, "%d-%m-%Y").strftime("%Y-%m-%d")
+        except ValueError:
+            messagebox.showerror("Invalid input", "Date must be in DD-MM-YYYY format.")
+            return
+
+        try:
+            log_daily_weight(profile_id, weight, storage_date)
         except ValueError as exc:
             messagebox.showerror("Invalid input", str(exc))
             return
