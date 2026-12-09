@@ -24,7 +24,6 @@ from .models import UserProfile, WeightLog, validate_profile
 
 # Column configuration for the profiles list: (key, label, width)
 COLUMNS = [
-    ("id", "ID", 40),
     ("name", "Name", 150),
     ("weight", "Weight (kg)", 80),
     ("height", "Height (cm)", 85),
@@ -47,8 +46,8 @@ class ProfileApp:
     def __init__(self, root: ctk.CTk) -> None:
         self.root = root
         self.root.title("Calorie Compass")
-        self.root.geometry("900x760")
-        self.root.resizable(False, False)
+        self.root.geometry("900x950")
+        self.root.resizable(True, True)
 
         # Matplotlib graph state (kept referenced so it isn't garbage-collected).
         self.weight_fig = None
@@ -159,18 +158,6 @@ class ProfileApp:
         self.scrollable = ctk.CTkScrollableFrame(list_frame, corner_radius=10)
         self.scrollable.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
 
-        # --- Action buttons ------------------------------------------- #
-        btn_frame = ctk.CTkFrame(tab, fg_color="transparent")
-        btn_frame.pack(fill=ctk.X, pady=(6, 0))
-        ctk.CTkButton(
-            btn_frame, text="Refresh", command=self.refresh_profiles,
-            fg_color="transparent", border_width=1, height=32, corner_radius=8,
-        ).pack(side=ctk.LEFT)
-        ctk.CTkButton(
-            btn_frame, text="Clear Status", command=self.clear_status,
-            fg_color="transparent", border_width=1, height=32, corner_radius=8,
-        ).pack(side=ctk.LEFT, padx=(10, 0))
-
     # ------------------------------------------------------------------ #
     # Weight Log tab
     # ------------------------------------------------------------------ #
@@ -257,7 +244,7 @@ class ProfileApp:
             graph_frame, text="Weight Over Time", font=ctk.CTkFont(size=15, weight="bold")
         ).pack(anchor="w", padx=18, pady=(14, 8))
 
-        self.graph_frame = ctk.CTkFrame(graph_frame, corner_radius=10, fg_color="transparent")
+        self.graph_frame = ctk.CTkFrame(graph_frame, corner_radius=10)
         self.graph_frame.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
         self._draw_empty_graph()
 
@@ -338,7 +325,6 @@ class ProfileApp:
         created = profile.created_at[:16].replace("T", " ") if profile.created_at else ""
 
         values = [
-            str(profile.id),
             profile.name,
             str(profile.weight),
             str(profile.height),
@@ -690,32 +676,71 @@ class ProfileApp:
         dates = [datetime.strptime(log.date, "%Y-%m-%d").date() for log in logs]
         weights = [log.weight for log in logs]
 
-        fig = Figure(figsize=(7, 3.2), dpi=100, tight_layout=True)
-        ax = fig.add_subplot(111)
-        ax.plot(dates, weights, marker="o", color="#3B82F6", linewidth=2, markersize=5)
-        ax.set_ylabel("Weight (kg)", fontsize=11)
-        ax.grid(True, alpha=0.3)
-        ax.tick_params(axis="both", labelsize=9)
+        try:
+            # Force Tkinter to compute the frame's actual size before sizing
+            # the matplotlib figure, so the chart fills the available space.
+            self.root.update_idletasks()
+            frame_w = self.graph_frame.winfo_width()
+            frame_h = self.graph_frame.winfo_height()
+            dpi = 100
+            if frame_w > 1 and frame_h > 1:
+                figsize = (frame_w / dpi, frame_h / dpi)
+            else:
+                figsize = (7, 3.2)
 
-        # Format x-axis as dates.
-        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
-        fig.autofmt_xdate()
+            fig = Figure(figsize=figsize, dpi=dpi, tight_layout=True)
+            ax = fig.add_subplot(111)
+            ax.plot(dates, weights, marker="o", color="#3B82F6", linewidth=2, markersize=5)
+            ax.set_ylabel("Weight (kg)", fontsize=11)
+            ax.grid(True, alpha=0.3)
+            ax.tick_params(axis="both", labelsize=9)
 
-        # Annotate the latest weight.
-        latest = get_most_recent_weight(profile_id)
-        if latest is not None:
-            ax.annotate(
-                f"{latest.weight:.1f} kg",
-                xy=(dates[-1], weights[-1]),
-                xytext=(5, 5),
-                textcoords="offset points",
-                fontsize=9,
-                color="#3B82F6",
-                fontweight="bold",
-            )
+            # Set x-axis limits with padding so a single data point shows its
+            # real date instead of a default boundary like Jan 01.
+            from datetime import timedelta
 
-        self.weight_fig = fig
-        canvas = FigureCanvasTkAgg(fig, master=self.graph_frame)
-        canvas.draw()
-        canvas.get_tk_widget().pack(fill=ctk.BOTH, expand=True)
-        self.weight_canvas = canvas
+            date_min = min(dates)
+            date_max = max(dates)
+            if len(dates) == 1:
+                padding = timedelta(days=1)
+            else:
+                padding = (date_max - date_min) * 0.1
+                if padding.total_seconds() <= 0:
+                    padding = timedelta(days=1)
+            ax.set_xlim(date_min - padding, date_max + padding)
+
+            # Force ticks at each logged date so labels always match the data.
+            ax.set_xticks(dates)
+
+            # Format x-axis as dates.
+            ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+            fig.autofmt_xdate()
+
+            # Annotate the latest weight.
+            latest = get_most_recent_weight(profile_id)
+            if latest is not None:
+                ax.annotate(
+                    f"{latest.weight:.1f} kg",
+                    xy=(dates[-1], weights[-1]),
+                    xytext=(5, 5),
+                    textcoords="offset points",
+                    fontsize=9,
+                    color="#3B82F6",
+                    fontweight="bold",
+                )
+
+            self.weight_fig = fig
+            canvas = FigureCanvasTkAgg(fig, master=self.graph_frame)
+            canvas.draw()
+            canvas_widget = canvas.get_tk_widget()
+            canvas_widget.pack(fill=ctk.BOTH, expand=True)
+            self.weight_canvas = canvas
+
+            # Ensure the canvas widget gets its final dimensions.
+            self.root.update_idletasks()
+        except Exception as exc:  # noqa: BLE001
+            ctk.CTkLabel(
+                self.graph_frame,
+                text=f"Unable to render chart: {exc}",
+                text_color=("#EF4444", "#F87171"),
+            ).pack(expand=True)
