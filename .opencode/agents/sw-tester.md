@@ -1,5 +1,4 @@
 ---
-name: SW Tester
 description: Writes unit tests in tests/ based on the plan/test cases from sw-architect; never removes or modifies existing tests without user permission.
 mode: subagent
 permissions:

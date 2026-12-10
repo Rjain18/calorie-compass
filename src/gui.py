@@ -233,6 +233,24 @@ class ProfileApp:
             list_frame, text="Weight History", font=ctk.CTkFont(size=15, weight="bold")
         ).pack(anchor="w", padx=18, pady=(14, 8))
 
+        self.weight_header = ctk.CTkFrame(list_frame, fg_color="transparent")
+        self.weight_header.pack(fill=ctk.X, padx=18, pady=(0, 6))
+        ctk.CTkLabel(
+            self.weight_header, text="Date", width=130, anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("gray50", "gray60"),
+        ).pack(side=ctk.LEFT)
+        ctk.CTkLabel(
+            self.weight_header, text="Weight (kg)", width=110, anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("gray50", "gray60"),
+        ).pack(side=ctk.LEFT, padx=(20, 0))
+        ctk.CTkLabel(
+            self.weight_header, text="Action", width=70, anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("gray50", "gray60"),
+        ).pack(side=ctk.LEFT, padx=(20, 0))
+
         self.weight_scrollable = ctk.CTkScrollableFrame(list_frame, corner_radius=10, height=160)
         self.weight_scrollable.pack(fill=ctk.X, padx=18, pady=(0, 14))
 
@@ -603,19 +621,6 @@ class ProfileApp:
             )
             empty.pack(pady=24)
             return
-
-        # Header
-        header = ctk.CTkFrame(self.weight_scrollable, fg_color="transparent")
-        header.pack(fill=ctk.X, pady=(0, 6))
-        ctk.CTkLabel(header, text="Date", width=130, anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT)
-        ctk.CTkLabel(header, text="Weight (kg)", width=110, anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=(20, 0))
-        ctk.CTkLabel(header, text="Action", width=70, anchor="w",
-                     font=ctk.CTkFont(size=12, weight="bold"),
-                     text_color=("gray50", "gray60")).pack(side=ctk.LEFT, padx=(20, 0))
 
         # Rows (newest first)
         for log in reversed(logs):

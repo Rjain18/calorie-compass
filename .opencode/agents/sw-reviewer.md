@@ -1,5 +1,4 @@
 ---
-name: SW Reviewer
 description: Reviews code and unit tests (read-only); reports findings in severity order with file and line references.
 mode: subagent
 permissions:

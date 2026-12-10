@@ -1,5 +1,4 @@
 ---
-name: SW Developer
 description: Implements code changes following Python 3.12 best practices and AGENTS.md conventions.
 mode: subagent
 permissions:
