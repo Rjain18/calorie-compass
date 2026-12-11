@@ -2,25 +2,27 @@
 
 from __future__ import annotations
 
-import customtkinter as ctk
-from tkinter import messagebox
+import threading
 from datetime import date, datetime
+from tkinter import messagebox
 
+import customtkinter as ctk
 import matplotlib
+
 matplotlib.use("TkAgg")
 import matplotlib.dates as mdates
-from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
-from .database import init_db, save_profile, get_all_profiles, delete_profile
+from .database import delete_profile, get_all_profiles, init_db, save_profile
+from .food_service import FoodService
+from .models import FoodProduct, UserProfile, validate_profile
 from .weight_logger import (
-    log_daily_weight,
-    get_profile_weight_history,
-    remove_weight_log,
     get_most_recent_weight,
+    get_profile_weight_history,
+    log_daily_weight,
+    remove_weight_log,
 )
-from .models import UserProfile, WeightLog, validate_profile
-
 
 # Column configuration for the profiles list: (key, label, width)
 COLUMNS = [
@@ -53,6 +55,9 @@ class ProfileApp:
         self.weight_fig = None
         self.weight_canvas = None
 
+        # Open Food Facts lookup service (never raises to the GUI).
+        self.food_service = FoodService()
+
         self._build_ui()
         init_db()
         self.refresh_profiles()
@@ -82,14 +87,16 @@ class ProfileApp:
         )
         subtitle.pack(anchor="w", pady=(0, 20))
 
-        # Tab view: Profiles | Weight Log
+        # Tab view: Profiles | Weight Log | Food Search
         self.tabview = ctk.CTkTabview(container, corner_radius=12)
         self.tabview.pack(fill=ctk.BOTH, expand=True)
         self.tab_profiles = self.tabview.add("Profiles")
         self.tab_weight = self.tabview.add("Weight Log")
+        self.tab_food = self.tabview.add("Food Search")
 
         self._build_profiles_tab()
         self._build_weight_tab()
+        self._build_food_tab()
 
     # ------------------------------------------------------------------ #
     # Profiles tab
@@ -265,6 +272,177 @@ class ProfileApp:
         self.graph_frame = ctk.CTkFrame(graph_frame, corner_radius=10)
         self.graph_frame.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
         self._draw_empty_graph()
+
+    # ------------------------------------------------------------------ #
+    # Food Search tab
+    # ------------------------------------------------------------------ #
+    def _build_food_tab(self) -> None:
+        """Build the Open Food Facts product search tab."""
+        tab = self.tab_food
+
+        # --- Search frame --------------------------------------------- #
+        search_frame = ctk.CTkFrame(tab, corner_radius=12)
+        search_frame.pack(fill=ctk.X, pady=(0, 14))
+
+        ctk.CTkLabel(
+            search_frame, text="Food Search", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", padx=18, pady=(14, 10))
+
+        mode_row = ctk.CTkFrame(search_frame, fg_color="transparent")
+        mode_row.pack(fill=ctk.X, padx=18, pady=(0, 10))
+
+        self.food_mode_var = ctk.StringVar(value="barcode")
+        ctk.CTkRadioButton(
+            mode_row, text="By barcode", variable=self.food_mode_var, value="barcode",
+        ).pack(side=ctk.LEFT, padx=(0, 20))
+        ctk.CTkRadioButton(
+            mode_row, text="By name", variable=self.food_mode_var, value="name",
+        ).pack(side=ctk.LEFT)
+
+        query_row = ctk.CTkFrame(search_frame, fg_color="transparent")
+        query_row.pack(fill=ctk.X, padx=18, pady=(0, 14))
+
+        self.food_query_var = ctk.StringVar()
+        ctk.CTkLabel(
+            query_row, text="Barcode / product name:", width=170, anchor="w"
+        ).pack(side=ctk.LEFT)
+        self.food_entry = ctk.CTkEntry(query_row, textvariable=self.food_query_var, width=260)
+        self.food_entry.pack(side=ctk.LEFT, padx=(8, 8))
+
+        ctk.CTkButton(
+            query_row, text="Search", command=self.search_food,
+            height=32, width=100, corner_radius=8,
+        ).pack(side=ctk.LEFT)
+
+        self.food_entry.bind("<Return>", lambda _event: self.search_food())
+
+        # --- Status label -------------------------------------------- #
+        self.food_status_var = ctk.StringVar(value="")
+        self.food_status_label = ctk.CTkLabel(
+            tab, textvariable=self.food_status_var, font=ctk.CTkFont(size=13)
+        )
+        self.food_status_label.pack(pady=(0, 10))
+
+        # --- Results ------------------------------------------------- #
+        results_frame = ctk.CTkFrame(tab, corner_radius=12)
+        results_frame.pack(fill=ctk.BOTH, expand=True)
+
+        ctk.CTkLabel(
+            results_frame, text="Results", font=ctk.CTkFont(size=15, weight="bold")
+        ).pack(anchor="w", padx=18, pady=(14, 8))
+
+        self.food_results_scrollable = ctk.CTkScrollableFrame(
+            results_frame, corner_radius=10, height=300
+        )
+        self.food_results_scrollable.pack(fill=ctk.BOTH, expand=True, padx=18, pady=(0, 14))
+        self._set_food_placeholder("Enter a barcode or product name and press Search.")
+
+    # ------------------------------------------------------------------ #
+    # Food Search actions
+    # ------------------------------------------------------------------ #
+    def search_food(self) -> None:
+        """Look up a product on Open Food Facts in a background thread.
+
+        Network lookups never run on the Tkinter main thread, so the UI
+        stays responsive on slow or offline connections.
+        """
+        query = self.food_query_var.get().strip()
+        if not query:
+            messagebox.showwarning("Empty input", "Please enter a barcode or product name.")
+            return
+
+        self.food_status_var.set("Searching Open Food Facts...")
+        self.food_status_label.configure(text_color=("gray50", "gray60"))
+        self._clear_food_results()
+
+        mode = self.food_mode_var.get()
+        thread = threading.Thread(target=self._search_in_background, args=(mode, query), daemon=True)
+        thread.start()
+
+    def _search_in_background(self, mode: str, query: str) -> None:
+        """Run the Open Food Facts lookup off the main thread.
+
+        All UI updates are scheduled back on the main thread via
+        ``root.after(0, ...)``.
+        """
+        try:
+            if mode == "barcode":
+                product = self.food_service.search_by_barcode(query)
+                products = [product] if product is not None else []
+                if not products:
+                    self.root.after(0, lambda: self._set_food_not_found(f"No product found for barcode '{query}'."))
+                    return
+            else:
+                products = self.food_service.search_by_name(query)
+                if not products:
+                    self.root.after(0, lambda: self._set_food_not_found(f"No products found for '{query}'."))
+                    return
+        except Exception:  # noqa: BLE001 - service should not raise; fail gracefully
+            self.root.after(0, lambda: self._set_food_not_found("Search failed. Please try again."))
+            return
+        self.root.after(0, lambda: self._display_food_results(products))
+        self.root.after(0, lambda: self.food_status_var.set(f"Found {len(products)} product(s)."))
+        self.root.after(
+            0, lambda: self.food_status_label.configure(text_color=("#2E8B57", "#4CAF50"))
+        )
+
+    def _set_food_not_found(self, message: str) -> None:
+        """Show a not-found or error message in the status label."""
+        self.food_status_var.set(message)
+        self.food_status_label.configure(text_color=("#EF4444", "#F87171"))
+
+    def _clear_food_results(self) -> None:
+        """Remove all result rows from the results panel."""
+        for widget in self.food_results_scrollable.winfo_children():
+            widget.destroy()
+
+    def _set_food_placeholder(self, text: str) -> None:
+        """Show the empty-state placeholder in the results panel."""
+        self._clear_food_results()
+        placeholder = ctk.CTkLabel(
+            self.food_results_scrollable,
+            text=text,
+            text_color=("gray60", "gray50"),
+        )
+        placeholder.pack(pady=40)
+
+    def _display_food_results(self, products: list[FoodProduct]) -> None:
+        """Render a list of products in the results panel."""
+        self._clear_food_results()
+        for product in products:
+            self._add_food_result_row(product)
+
+    def _add_food_result_row(self, product: FoodProduct) -> None:
+        """Add a single product result card to the results panel."""
+        row = ctk.CTkFrame(self.food_results_scrollable, corner_radius=10)
+        row.pack(fill=ctk.X, pady=4, padx=4)
+
+        ctk.CTkLabel(
+            row, text=product.name or "(unnamed product)",
+            font=ctk.CTkFont(size=13, weight="bold"), anchor="w",
+        ).pack(anchor="w", padx=12, pady=(8, 2))
+
+        details = (
+            f"Brand: {product.brand or '—'}    "
+            f"Barcode: {product.code or '—'}    "
+            f"Serving size: {product.serving_size or '—'}"
+        )
+        ctk.CTkLabel(row, text=details, anchor="w", font=ctk.CTkFont(size=12)).pack(
+            anchor="w", padx=12, pady=(0, 2)
+        )
+
+        nutrition = (
+            f"Per 100g — "
+            f"Calories: {product.calories_per_100g:.1f} kcal   "
+            f"Protein: {product.protein_per_100g:.1f} g   "
+            f"Carbs: {product.carbs_per_100g:.1f} g   "
+            f"Fat: {product.fat_per_100g:.1f} g"
+        )
+        ctk.CTkLabel(
+            row, text=nutrition, anchor="w",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color=("#3B82F6", "#60A5FA"),
+        ).pack(anchor="w", padx=12, pady=(2, 8))
 
     # ------------------------------------------------------------------ #
     # Profiles actions

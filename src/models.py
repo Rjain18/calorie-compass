@@ -1,5 +1,7 @@
 """Data models for the Calorie Compass app."""
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Optional
@@ -57,6 +59,20 @@ def validate_profile(name: str, weight: float, height: float, age: int) -> tuple
     if age <= 0 or age > 120:
         return False, "Age must be between 0 and 120 years."
     return True, ""
+
+
+@dataclass
+class FoodProduct:
+    """Represents a food product from Open Food Facts."""
+
+    code: str = ""           # barcode
+    name: str = ""
+    brand: str = ""
+    calories_per_100g: float = 0.0   # kcal
+    protein_per_100g: float = 0.0    # g
+    carbs_per_100g: float = 0.0      # g
+    fat_per_100g: float = 0.0        # g
+    serving_size: str = ""
 
 
 @dataclass
